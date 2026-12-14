@@ -1,0 +1,414 @@
+diff --git a/apps/keymaps/keymap-yp3.c b/apps/keymaps/keymap-yp3.c
+index 09aa33ca4..e6d31106e 100644
+--- a/apps/keymaps/keymap-yp3.c
++++ b/apps/keymaps/keymap-yp3.c
+@@ -17,6 +17,13 @@ static const struct button_mapping standard[] = {
+     { ACTION_STD_OK, BUTTON_RIGHT, BUTTON_NONE },
+     { ACTION_STD_CANCEL, BUTTON_LEFT|BUTTON_REL, BUTTON_LEFT },
+     { ACTION_STD_CONTEXT, BUTTON_SELECT|BUTTON_REPEAT, BUTTON_SELECT },
++#ifdef BUTTON_VOL_UP
++    /* Volume keys: volume in lists and menus */
++    { ACTION_LIST_VOLUP, BUTTON_VOL_UP, BUTTON_NONE },
++    { ACTION_LIST_VOLUP, BUTTON_VOL_UP|BUTTON_REPEAT, BUTTON_NONE },
++    { ACTION_LIST_VOLDOWN, BUTTON_VOL_DOWN, BUTTON_NONE },
++    { ACTION_LIST_VOLDOWN, BUTTON_VOL_DOWN|BUTTON_REPEAT, BUTTON_NONE },
++#endif
+     LAST_ITEM_IN_LIST
+ };
+ /* Browser, lists and menus: Up+Left goes home (main menu). */
+@@ -40,6 +47,12 @@ static const struct button_mapping wps[] = {
+     { ACTION_WPS_VOLDOWN, BUTTON_DOWN, BUTTON_NONE },
+     { ACTION_WPS_VOLDOWN, BUTTON_DOWN|BUTTON_REPEAT, BUTTON_NONE },
+     { ACTION_WPS_MENU, BUTTON_UP|BUTTON_LEFT, BUTTON_NONE },
++#ifdef BUTTON_VOL_UP
++    { ACTION_WPS_VOLUP, BUTTON_VOL_UP, BUTTON_NONE },
++    { ACTION_WPS_VOLUP, BUTTON_VOL_UP|BUTTON_REPEAT, BUTTON_NONE },
++    { ACTION_WPS_VOLDOWN, BUTTON_VOL_DOWN, BUTTON_NONE },
++    { ACTION_WPS_VOLDOWN, BUTTON_VOL_DOWN|BUTTON_REPEAT, BUTTON_NONE },
++#endif
+     LAST_ITEM_IN_LIST
+ };
+ /* Option values: Up/Down change it. */
+@@ -106,6 +119,12 @@ static const struct button_mapping fm[] = {
+     { ACTION_SETTINGS_DEC, BUTTON_DOWN, BUTTON_NONE },
+     { ACTION_SETTINGS_DECREPEAT, BUTTON_DOWN|BUTTON_REPEAT, BUTTON_NONE },
+     { ACTION_FM_EXIT, BUTTON_UP|BUTTON_LEFT, BUTTON_NONE },
++#ifdef BUTTON_VOL_UP
++    { ACTION_SETTINGS_INC, BUTTON_VOL_UP, BUTTON_NONE },
++    { ACTION_SETTINGS_INCREPEAT, BUTTON_VOL_UP|BUTTON_REPEAT, BUTTON_NONE },
++    { ACTION_SETTINGS_DEC, BUTTON_VOL_DOWN, BUTTON_NONE },
++    { ACTION_SETTINGS_DECREPEAT, BUTTON_VOL_DOWN|BUTTON_REPEAT, BUTTON_NONE },
++#endif
+     LAST_ITEM_IN_LIST
+ };
+ #endif
+diff --git a/firmware/export/config/yp3.h b/firmware/export/config/yp3.h
+index d43aa9ed8..9765973fd 100644
+--- a/firmware/export/config/yp3.h
++++ b/firmware/export/config/yp3.h
+@@ -45,6 +45,11 @@
+  * a plain key (button_set_power_hold()), and the main menu offers Shut
+  * down instead. */
+ #define HAVE_SELECT_POWER_KEY
++#ifdef YP3_TOUCH_KEYS
++/* Touch-key boards have volume keys: volume works in lists too. This
++ * adds actions, so plugins must come from the same build. */
++#define HAVE_VOLUME_IN_LIST
++#endif
+ #define CONFIG_LCD LCD_YP3
+ #define LCD_WIDTH 128
+ #define LCD_HEIGHT 160
+diff --git a/firmware/target/arm/sl6801/yp3/button-target.h b/firmware/target/arm/sl6801/yp3/button-target.h
+index 8ea0646b9..809ec5576 100644
+--- a/firmware/target/arm/sl6801/yp3/button-target.h
++++ b/firmware/target/arm/sl6801/yp3/button-target.h
+@@ -7,7 +7,14 @@
+ #define BUTTON_LEFT 0x04
+ #define BUTTON_RIGHT 0x08
+ #define BUTTON_SELECT 0x10
++#ifdef YP3_TOUCH_KEYS
++/* Touch-key boards (AiMoonsa M6): separate volume keys */
++#define BUTTON_VOL_UP 0x20
++#define BUTTON_VOL_DOWN 0x40
++#define BUTTON_MAIN 0x7f
++#else
+ #define BUTTON_MAIN 0x1f
++#endif
+ /* Centre held 3 s powers off; plugins turn that off while they run. */
+ void button_set_power_hold(bool enable);
+ #endif
+diff --git a/firmware/target/arm/sl6801/yp3/button-yp3.c b/firmware/target/arm/sl6801/yp3/button-yp3.c
+index ab6d70cae..77f3722b8 100644
+--- a/firmware/target/arm/sl6801/yp3/button-yp3.c
++++ b/firmware/target/arm/sl6801/yp3/button-yp3.c
+@@ -16,6 +16,10 @@
+ #include "pmu-yp3.h"
+ #include "dev-yp3.h"
+ #include "mmio-sl6801.h"
++#ifdef YP3_TOUCH_KEYS
++#include "fmradio_i2c.h"
++bool fmradio_i2c_busy(void);   /* fmradio-i2c-yp3.c */
++#endif
+ 
+ #define SETTLE_TICKS      1000u   /* 1 ms of the 1 MHz counter */
+ 
+@@ -67,8 +71,77 @@ static volatile bool center_pending;
+ static uint8_t center_tap;        /* ticks left of a latched tap */
+ 
+ 
++#ifdef YP3_TOUCH_KEYS
++/* Touch-key variant (AiMoonsa M6, stock yp3_2.0.46): the ladder carries
++ * only the volume keys (stock /dev/kadc_ch1 table: below 0x150 Vol+, below
++ * 0x490 Vol-), and Up/Down/Left/Right/Centre/Menu/Back are touch keys on an
++ * I2C touch controller at 0x2c (7-bit) on the tuner's bus. Stock reads
++ * register 0x31 (2 bytes); byte 1 has one bit per key. */
++#define LADDER_VOLUP_BELOW   0x150u
++#define LADDER_VOLDOWN_BELOW 0x490u
++#define KEY_ID_VOLUP      0x24u
++#define KEY_ID_VOLDOWN    0x23u
++#define TOUCH_ADDR        (0x2cu << 1)
++#define TOUCH_REG_KEYS    0x31u
++#define TOUCH_DOWN        (1u << 0)
++#define TOUCH_LEFT        (1u << 1)
++#define TOUCH_UP          (1u << 2)
++#define TOUCH_CENTRE      (1u << 3)
++#define TOUCH_RIGHT       (1u << 4)
++#define TOUCH_MENU        (1u << 5)
++#define TOUCH_BACK        (1u << 6)
++static bool touch_ready;
++static uint8_t touch_bits, touch_phase;
++
++/* One register write: reg, then a 16-bit value low byte first (as stock
++ * firmware's touch driver sends it). */
++static int touch_write(uint8_t reg, uint16_t value)
++{
++    unsigned char buf[3] = { reg, value & 0xffu, value >> 8 };
++    return fmradio_i2c_write(TOUCH_ADDR, buf, 3);
++}
++
++/* Stock init sequence (touch driver open, flash 0x19a648). */
++static void touch_init(void)
++{
++    int err = 0;
++    sl6801_udelay(50000);
++    err |= touch_write(0x01, 0x0080);
++    sl6801_udelay(100000);
++    err |= touch_write(0x01, 0x8000);
++    err |= touch_write(0x02, 0x0010);
++    err |= touch_write(0x03, 0x7f00);
++    for (unsigned i = 0; i < 8; ++i)    /* stock tables: all 0x08 */
++        err |= touch_write(0x07 + i, 0x0800);
++    for (unsigned i = 0; i < 8; ++i)
++        err |= touch_write(0x13 + i, 0x0800);
++    err |= touch_write(0x21, 0xff00);
++    err |= touch_write(0x20, 0x0000);
++    err |= touch_write(0x27, 0x0103);
++    err |= touch_write(0x28, 0x0c00);
++    err |= touch_write(0x31, 0x0c00);
++    touch_ready = (err == 0);
++}
++
++/* From the tick: skipped while a thread is using the bus. */
++KEYS_ICODE static void touch_poll(void)
++{
++    unsigned char reg = TOUCH_REG_KEYS, val[2];
++    if (!touch_ready || fmradio_i2c_busy())
++        return;
++    if (fmradio_i2c_write(TOUCH_ADDR, &reg, 1) == 0 &&
++        fmradio_i2c_read(TOUCH_ADDR, val, 2) == 0)
++        touch_bits = val[1];
++}
++#endif
++
+ KEYS_ICODE static uint8_t adc_key_id(uint32_t raw)
+ {
++#ifdef YP3_TOUCH_KEYS
++    if (raw < LADDER_VOLUP_BELOW)   return KEY_ID_VOLUP;
++    if (raw < LADDER_VOLDOWN_BELOW) return KEY_ID_VOLDOWN;
++    return KEY_ID_NONE;
++#endif
+     if (raw < LADDER_DOWN_BELOW) return KEY_ID_DOWN;
+     if (raw < LADDER_UP_BELOW)   return KEY_ID_UP;
+     if (raw < LADDER_NONE_BELOW) return KEY_ID_NONE;
+@@ -326,6 +399,18 @@ static void center_init(void)
+ KEYS_ICODE static uint32_t map_scan(void)
+ {
+     uint32_t v = 0;
++#ifdef YP3_TOUCH_KEYS
++    if (adc_id == KEY_ID_VOLUP) v |= BUTTON_VOL_UP;
++    if (adc_id == KEY_ID_VOLDOWN) v |= BUTTON_VOL_DOWN;
++    if (touch_bits & TOUCH_UP) v |= BUTTON_UP;
++    if (touch_bits & TOUCH_DOWN) v |= BUTTON_DOWN;
++    if (touch_bits & TOUCH_LEFT) v |= BUTTON_LEFT;
++    if (touch_bits & TOUCH_RIGHT) v |= BUTTON_RIGHT;
++    if (touch_bits & TOUCH_CENTRE) v |= BUTTON_SELECT;
++    if (touch_bits & TOUCH_BACK) v |= BUTTON_LEFT;            /* cancel */
++    if (touch_bits & TOUCH_MENU) v |= BUTTON_UP | BUTTON_LEFT; /* menu */
++    return v;
++#endif
+     if (adc_id == KEY_ID_DOWN) v |= BUTTON_DOWN;
+     if (adc_id == KEY_ID_UP) v |= BUTTON_UP;
+     if (gpio_id == KEY_ID_LEFT) v |= BUTTON_LEFT;
+@@ -382,6 +467,18 @@ KEYS_ICODE static void scan_tick(void)
+         discard_scan();
+         return;
+     }
++#ifdef YP3_TOUCH_KEYS
++    /* No Left/Right pad probe on this board: the ladder every tick, the
++     * touch controller every other tick (each scan then finishes). */
++    (void)now;
++    adc_id = adc_key_id(REG(ADC_KEY_SAMPLE));
++    touch_phase ^= 1u;
++    if (touch_phase) {
++        touch_poll();
++        finish_scan();
++    }
++    return;
++#endif
+     switch (scan_phase) {
+     case 0:
+         adc_id = adc_key_id(REG(ADC_KEY_SAMPLE));
+@@ -421,6 +518,9 @@ void button_init_device(void)
+         return;
+     buttons_ready = true;
+     center_init();
++#ifdef YP3_TOUCH_KEYS
++    touch_init();
++#endif
+ }
+ 
+ KEYS_ICODE int button_read_device(void)
+diff --git a/firmware/target/arm/sl6801/yp3/fmradio-i2c-yp3.c b/firmware/target/arm/sl6801/yp3/fmradio-i2c-yp3.c
+index 7cd94392b..4a3a69901 100644
+--- a/firmware/target/arm/sl6801/yp3/fmradio-i2c-yp3.c
++++ b/firmware/target/arm/sl6801/yp3/fmradio-i2c-yp3.c
+@@ -67,8 +67,13 @@ static bool i2c_start(unsigned char address)
+ /* False if init found the controller's clock gate dead: no bus access. */
+ static bool i2c_ready;
+ 
+-int fmradio_i2c_write(unsigned char address, const unsigned char *buf,
+-                      int count)
++/* Set while a transfer is in progress, so the button tick (touch keys)
++ * never starts one in the middle of a thread's. */
++static volatile bool i2c_busy;
++bool fmradio_i2c_busy(void) { return i2c_busy; }
++
++static int i2c_write(unsigned char address, const unsigned char *buf,
++                     int count)
+ {
+     if (!i2c_ready || !i2c_start(address & ~1))
+         return -1;
+@@ -85,7 +90,7 @@ int fmradio_i2c_write(unsigned char address, const unsigned char *buf,
+     return 0;
+ }
+ 
+-int fmradio_i2c_read(unsigned char address, unsigned char *buf, int count)
++static int i2c_read(unsigned char address, unsigned char *buf, int count)
+ {
+     if (!i2c_ready || !i2c_start(address | 1))
+         return -1;
+@@ -99,6 +104,25 @@ int fmradio_i2c_read(unsigned char address, unsigned char *buf, int count)
+     return 0;
+ }
+ 
++int fmradio_i2c_write(unsigned char address, const unsigned char *buf,
++                      int count)
++{
++    bool was = i2c_busy;
++    i2c_busy = true;
++    int ret = i2c_write(address, buf, count);
++    i2c_busy = was;
++    return ret;
++}
++
++int fmradio_i2c_read(unsigned char address, unsigned char *buf, int count)
++{
++    bool was = i2c_busy;
++    i2c_busy = true;
++    int ret = i2c_read(address, buf, count);
++    i2c_busy = was;
++    return ret;
++}
++
+ void fmradio_i2c_init(void)
+ {
+     /* Clock gate 0x50 (request + ack), then clock 0x3a. */
+diff --git a/firmware/target/arm/sl6801/yp3/lcd-yp3.c b/firmware/target/arm/sl6801/yp3/lcd-yp3.c
+index e313f4ff2..9f5a99edb 100644
+--- a/firmware/target/arm/sl6801/yp3/lcd-yp3.c
++++ b/firmware/target/arm/sl6801/yp3/lcd-yp3.c
+@@ -97,7 +97,13 @@
+ #define DCS_TEAR_SCANLINE 0x44u
+ /* MADCTL 0xc0: row and column order reversed (DCS bits MY|MX), i.e. the
+  * image turned 180 degrees. */
++#ifdef YP3_LCD_ST7735S
++/* ST7735S variant (AiMoonsa M6, stock yp3_2.0.46): MY|MX like the GC9106
++ * build plus BGR, as the stock init sends it. */
++#define MADCTL_FINAL    0xc8u
++#else
+ #define MADCTL_FINAL    0xc0u
++#endif
+ /* GalaxyCore commands. GC9106 datasheet: FEh/EFh = "Inter Register
+  * Enable 1/2". `fe fe ef` is sent at the start of the init (standard
+  * DCS commands such as 21/36/3a and 10/11 still follow, so it is not a
+@@ -136,8 +142,23 @@
+ 
+ /* The 128x160 image sits at column 2, row 1 of the panel's memory, so
+  * window coordinates are shifted by these. */
++#ifdef YP3_LCD_ST7735S
++/* The ST7735S variant maps 128x160 at 0,0 (stock windows 0..0x7f, 0..0x9f). */
++#define COLUMN_OFFSET   0u
++#define ROW_OFFSET      0u
++#else
+ #define COLUMN_OFFSET   2u
+ #define ROW_OFFSET      1u
++#endif
++/* The command that shows RGB565 values as themselves: the GC9106 inverts
++ * in hardware, the ST7735S does not. */
++#ifdef YP3_LCD_ST7735S
++#define DCS_INVERT_NORMAL DCS_INVERT_OFF
++#define DCS_INVERT_FLIPPED DCS_INVERT_ON
++#else
++#define DCS_INVERT_NORMAL DCS_INVERT_ON
++#define DCS_INVERT_FLIPPED DCS_INVERT_OFF
++#endif
+ 
+ /* Panel timing (Rockbox ticks). */
+ #define PANEL_SLEEP_SETTLE (HZ * 12 / 100) /* 120 ms around sleep in/out */
+@@ -489,6 +510,59 @@ static int lcd_data(struct cold_ctx *c, uint8_t value)
+     return lcd_data_raw(value);
+ }
+ 
++#ifdef YP3_LCD_ST7735S
++/* ST7735S init, in the order stock firmware yp3_2.0.46 sends it (its panel
++ * init routine at flash 0x19ac84): frame rate, inversion control, power,
++ * VCOM, gamma, pixel format, display on, MADCTL, full window, memory write,
++ * sleep out. */
++static const struct command_data st7735s_init[] = {
++    {0xb1, 3, {0x05, 0x3c, 0x3c}},  /* FRMCTR1 */
++    {0xb4, 1, {0x02}},              /* INVCTR (stock sends it twice) */
++    {0xb4, 1, {0x03}},
++    {0xc0, 3, {0x28, 0x08, 0x84}},  /* PWCTR1 */
++    {0xc1, 1, {0xc0}},              /* PWCTR2 */
++    {0xc2, 2, {0x0d, 0x00}},        /* PWCTR3 */
++    {0xc3, 2, {0x8d, 0x2a}},        /* PWCTR4 */
++    {0xc4, 2, {0x8d, 0xee}},        /* PWCTR5 */
++    {0xc5, 1, {0x16}},              /* VMCTR1 */
++};
++static const uint8_t st7735s_gamma_p[16] = {
++    0x04,0x22,0x07,0x0a,0x2e,0x30,0x25,0x2a,0x28,0x26,0x2e,0x3a,0x00,0x01,0x03,0x13};
++static const uint8_t st7735s_gamma_n[16] = {
++    0x04,0x16,0x06,0x0d,0x2d,0x26,0x23,0x27,0x27,0x25,0x2d,0x3b,0x00,0x01,0x04,0x13};
++
++static int st7735s_bytes(uint8_t command, const uint8_t *b, unsigned n)
++{
++    if (lcd_command_raw(command)) return 1;
++    for (unsigned i = 0; i < n; ++i)
++        if (lcd_data_raw(b[i])) return 1;
++    return 0;
++}
++
++static int panel_init(struct cold_ctx *c)
++{
++    (void)c;
++    static const uint8_t px = 0x05, mad = MADCTL_FINAL;
++    static const uint8_t col[4] = {0, 0, 0, LCD_WIDTH - 1};
++    static const uint8_t row[4] = {0, 0, 0, LCD_HEIGHT - 1};
++    for (unsigned i = 0; i < sizeof(st7735s_init) / sizeof(st7735s_init[0]); ++i)
++        if (st7735s_bytes(st7735s_init[i].command, st7735s_init[i].bytes,
++                          st7735s_init[i].length)) return 1;
++    if (st7735s_bytes(0xe0, st7735s_gamma_p, 16) ||
++        st7735s_bytes(0xe1, st7735s_gamma_n, 16) ||
++        st7735s_bytes(DCS_PIXEL_FORMAT, &px, 1) ||
++        lcd_command_raw(DCS_INVERT_NORMAL) ||
++        lcd_command_raw(DCS_DISPLAY_ON) ||
++        st7735s_bytes(DCS_MADCTL, &mad, 1) ||
++        st7735s_bytes(DCS_COLUMN_SET, col, 4) ||
++        st7735s_bytes(DCS_ROW_SET, row, 4) ||
++        lcd_command_raw(DCS_MEMORY_WRITE) ||
++        lcd_command_raw(DCS_SLEEP_OUT))
++        return 1;
++    /* The panel needs 120 ms after sleep-out. */
++    return delay_units(120);
++}
++#else
+ static int panel_init(struct cold_ctx *c)
+ {
+     /* fe fe ef (inter register enable) goes out before the table. */
+@@ -510,6 +584,8 @@ static int panel_init(struct cold_ctx *c)
+     return 0;
+ }
+ 
++#endif /* YP3_LCD_ST7735S */
++
+ /* Reset pulse and the full init table: from any panel state. */
+ static int panel_restart(struct cold_ctx *c)
+ {
+@@ -626,6 +702,9 @@ static long lcd_slept_tick;
+ /* One command after `fe ef` (inter register enable 1/2), then `fe ff`. */
+ static int panel_page_command(uint8_t command)
+ {
++#ifdef YP3_LCD_ST7735S
++    return push_command(command);
++#endif
+     return push_command(GC_INTER_REG_EN1) || push_command(GC_INTER_REG_EN2) ||
+            push_command(command) ||
+            push_command(GC_INTER_REG_EN1) || push_command(GC_CMD_FF);
+@@ -648,7 +727,7 @@ void lcd_enable(bool on)
+             err = dma_setup();
+         }
+         err = err || panel_page_command(DCS_SLEEP_OUT) ||
+-              push_command(lcd_inverted ? DCS_INVERT_OFF : DCS_INVERT_ON);
++              push_command(lcd_inverted ? DCS_INVERT_FLIPPED : DCS_INVERT_NORMAL);
+         if (!err) {
+             sleep(PANEL_SLEEP_SETTLE + 1);
+             err = push_rows((const fb_data *)lcd_framebuffer_default.fb_ptr,
+@@ -752,7 +831,7 @@ void lcd_set_invert_display(bool yesno)
+ #ifdef HAVE_LCD_ENABLE
+         lcd_on &&
+ #endif
+-        push_command(yesno ? DCS_INVERT_OFF : DCS_INVERT_ON))
++        push_command(yesno ? DCS_INVERT_FLIPPED : DCS_INVERT_NORMAL))
+         lcd_state = LCD_FAILED;
+     if (lock)
+         mutex_unlock(&lcd_mtx);
