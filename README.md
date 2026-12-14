@@ -22,7 +22,8 @@ The work here builds on other people's projects. See [Credits](#credits).
 | Vol+ / Vol− | Change the volume on every screen |
 | Power key | Select. Hold for about 3 seconds to switch off |
 | Music playback, plugins and games | Work |
-| Headphone sound quality, Bluetooth, FM radio, recording | Not tested yet |
+| Bluetooth headphones | Work. Tested with Shokz OpenRun: pairing, music and volume |
+| Wired headphone sound quality, FM radio, recording | Not tested yet |
 
 ## Is this guide for your player?
 
@@ -174,6 +175,23 @@ screen, then the main menu.
 | Menu (touch) | Main menu | Playback menu |
 | Vol+ / Vol− | Volume | Volume |
 | Power, held for about 3 s | Switch off | Switch off |
+
+### Bluetooth headphones
+
+1. Put the headphones in pairing mode.
+2. On the player, go to **Settings > Bluetooth** and turn **Bluetooth** on.
+3. Choose **Scan**, then pick your headphones from the list.
+4. Wait for the status to change to **Connected**, then play music.
+   Vol+ and Vol− change the volume.
+
+Paired headphones are listed under **Paired**. Turn on auto-connect in
+the same menu to reconnect them automatically.
+
+The player's Bluetooth address and radio calibration come from the
+settings the stock firmware saved at the end of the flash. The steps in
+this guide never write that area.
+
+### Copying music
 
 To copy music, plug the player in while Rockbox is running. It shows up as
 a USB drive, the same as before.
